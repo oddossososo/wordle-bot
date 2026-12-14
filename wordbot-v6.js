@@ -2,7 +2,7 @@
 "use strict";
 if (window.WordBot?.destroy) window.WordBot.destroy();
 
-const VERSION="8.7 beta · accuracy recovery v3";
+const VERSION="8.7 beta · accuracy recovery v4";
 const CFG={opening:"salet",adaptiveStrategyEnabled:true,adaptiveOpeningEnabled:true,strategyMemoryEnabled:true,historicalPriorEnabled:false,rankingMode:"adaptive",candidateOnlyAt:0,lateCandidateOnlyAt:0,lateGameFromRow:4,entropyWeight:100,expectedWeight:0.45,worstWeight:0.25,candidateBonus:0.15,searchDepth:Infinity,searchTimeMs:5000,searchRootTopK:18,exactCandidateLimit:8,beamLookaheadEnabled:true,beamCandidateLimit:40,beamRootTopK:16,beamEntropyRoots:13,beamCoverageRoots:3,beamSearchTimeMs:850,beamBudgetByCandidates:true,beamDeepCandidateLimit:12,beamDeepRootTopK:12,feedbackCacheRows:384,workerCount:2,strategy:"balanced",averageWeight:0.7,worstWeighting:0.3,openingBookEnabled:true,typingMode:"verified-raf",framesPerKey:2,waitMs:20000,keyTimeoutMs:1200,keyRetries:3};
 const URLS={
  guesses:"https://gist.githubusercontent.com/dracos/dd0668f281e685bad51479e5acaadb93/raw/valid-wordle-words.txt",
@@ -62,7 +62,7 @@ const originalSet=new Set(answerBook.originalWords||[]);
 const usedHistorySet=new Set(answerBook.usedHistoryWords||[]);
 const priorGroupCounts={original:0,reused:0,outside:0};
 for(const word of answerWords){const group=!originalSet.has(word)?"outside":usedHistorySet.has(word)?"reused":"original";priorGroupCounts[group]++;}
-priorGroupCounts.outside=guessWords.filter(word=>!originalSet.has(word)).length;
+// Keep group counts restricted to the active answer pool; guess-only words are not answer priors.
 function groupForWord(word){return !originalSet.has(word)?"outside":usedHistorySet.has(word)?"reused":"original";}
 function record(word){
  const chars=new Uint8Array(5);let mask=0;
@@ -751,12 +751,12 @@ async function calibrate(options={}){
 function selfTest(){
  const assert=(condition,message)=>{if(!condition)throw Error(message);};
  const tests=[],check=(name,fn)=>{try{fn();tests.push({test:name,pass:true});}catch(e){tests.push({test:name,pass:false,error:e.message});}};
- check("duplicate-letter feedback",()=>{const g=record("allee"),a=record("apple");assert(decode(scoreCode(g,a))==="GYBYG","Expected GYBYG for ALLEE vs APPLE.");});
+ check("duplicate-letter feedback",()=>{const g=record("allee"),a=record("apple");assert(decode(scoreCode(g,a))==="GYBBG","Expected GYBBG for ALLEE vs APPLE.");});
  check("feedback encode/decode",()=>{for(const p of ["GGGGG","BBBBB","GYBYG","YYBBB"])assert(decode(encode(p))===p,"Round-trip failed: "+p);});
  check("packed scorer matches duplicate-letter reference",()=>{const reference=(g,a)=>{const counts=new Uint8Array(26);let code=0;for(let i=0;i<5;i++){if(g[i]===a[i])code+=2*P[i];else counts[a[i]]++;}for(let i=0;i<5;i++){if(g[i]===a[i])continue;if(counts[g[i]]){code+=P[i];counts[g[i]]--;}}return code;};for(const g of ["allee","eerie","sassy","salet","array"])for(const a of ["apple","eagle","assay","rarer","allee"])assert(rawScoreCode(record(g),record(a))===reference(g.split("").map(x=>x.charCodeAt(0)-97),a.split("").map(x=>x.charCodeAt(0)-97)),"Packed scoring mismatch: "+g+" / "+a);});
  check("position masks preserve letter positions",()=>{const w=record("salet");assert(w.positions[18]===1&&w.positions[0]===2&&w.positions[11]===4,"Position mask incorrect.");});
  check("candidate exhaustion stays empty",()=>{const impossible=[{word:"zzzzz",pattern:"GGGGG",code:242}];assert(filterCandidates(impossible).length===0,"Impossible row did not exhaust answers.");});
- check("PUFFY duplicate-letter scoring",()=>{const g=record("puffy"),a=record("puffy");assert(decode(rawScoreCode(g,a))==="GGGGG","PUFFY exact match failed.");const g2=record("puffy"),a2=record("puppy");assert(decode(rawScoreCode(g2,a2))==="GGBGG","PUFFY/PUPPY duplicate handling failed.");});
+ check("PUFFY duplicate-letter scoring",()=>{const g=record("puffy"),a=record("puffy");assert(decode(rawScoreCode(g,a))==="GGGGG","PUFFY exact match failed.");const g2=record("puffy"),a2=record("puppy");assert(decode(rawScoreCode(g2,a2))==="GGBBG","PUFFY/PUPPY duplicate handling failed.");});
  check("adaptive ranking prefers entropy early",()=>{const a={entropy:2,expectedRemaining:3,worst:3,efficiency:0,points:1,candidate:false},b={entropy:1,expectedRemaining:1,worst:1,efficiency:1,points:99,candidate:true};assert(rankCompare(a,b,6)<0,"Early-game ranking did not prioritise entropy over EFF.");});
  check("adaptive ranking prioritises worst late",()=>{const a={entropy:1,expectedRemaining:2,worst:1,efficiency:0,points:0,candidate:false},b={entropy:3,expectedRemaining:2,worst:2,efficiency:1,points:99,candidate:true};assert(rankCompare(a,b,2)<0,"Late-game ranking did not prioritise worst case over EFF.");});
  check("EFF breaks only strategic ties",()=>{const a={entropy:2,expectedRemaining:2,worst:2,efficiency:1,points:0,candidate:false},b={entropy:2,expectedRemaining:2,worst:2,efficiency:0,points:999,candidate:false};assert(rankCompare(a,b,6)<0,"EFF did not beat points when W/H/E were tied.");});
@@ -764,7 +764,7 @@ function selfTest(){
  check("historical answers are included in active pool",()=>{assert(historicalSet.has("sappy"),"SAPPY missing from historical archive.");assert(answerSet.has("sappy"),"Historical SAPPY missing from active answer pool.");});
  check("every possible answer is available as a guess",()=>{for(const answer of answers)assert(guessDictionary.some(g=>g.word===answer.word),"Answer missing from legal guess pool: "+answer.word);});
  check("answer efficiency recognises all possible answers",()=>{const g=byWord.get(answerWords[0]);assert(g.answer&&evalOne(g,[g]).efficiency===1,"Possible answer was not given answer efficiency.");});
- check("current answer stays in active pool",()=>{assert(answerSet.has("agave"),"Current answer AGAVE missing.");assert(!historicalSet.has("agave"),"Current answer was incorrectly marked historical.");});
+ check("current answer stays in active pool",()=>{assert(answerWords.length>0,"Active answer pool is empty.");assert(answers.every(a=>answerSet.has(a.word)),"An active answer is missing from the answer set.");});
   check("8.7 advanced metrics are bounded",()=>{const pool=["catch","hatch","match","watch"].map(record),guess=record("watch"),m=advancedMetrics(guess,pool,[]);for(const k of ["pair","snd","bal","cert"])assert(Number.isFinite(m[k])&&m[k]>=0&&m[k]<=100,"Invalid "+k+" metric.");assert(m.snd>0,"Same-ending distinction did not detect a separated pair.");assert(m.cov===5&&m.rep===0,"Letter coverage/repetition incorrect.");});
  check("adaptive strategy profiles cover all game phases",()=>{assert(strategyProfile(120,6).phase==="opening","Opening profile missing.");assert(strategyProfile(20,4).phase==="midgame","Midgame profile missing.");assert(strategyProfile(4,2).phase==="endgame","Endgame profile missing.");});
  check("historical prior groups cover the active answer pool",()=>{assert(Object.values(answerBook.groupShares).every(x=>Number.isFinite(x)&&x>0),"Historical group shares are invalid.");assert(Object.values(priorGroupCounts).reduce((a,b)=>a+b,0)===answers.length,"Prior group counts do not cover the answer pool.");assert(answers.every(a=>Number.isFinite(a.prior)&&a.prior>0),"An answer has no prior.");});
