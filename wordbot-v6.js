@@ -2,7 +2,7 @@
 "use strict";
 if (window.WordBot?.destroy) window.WordBot.destroy();
 
-const VERSION="8.7 beta";
+const VERSION="8.7 beta · historical prior v1";
 const CFG={opening:"salet",adaptiveStrategyEnabled:true,adaptiveOpeningEnabled:true,strategyMemoryEnabled:true,rankingMode:"adaptive",candidateOnlyAt:0,lateCandidateOnlyAt:0,lateGameFromRow:4,entropyWeight:100,expectedWeight:0.45,worstWeight:0.25,candidateBonus:0.15,searchDepth:Infinity,searchTimeMs:5000,searchRootTopK:18,exactCandidateLimit:8,beamLookaheadEnabled:true,beamCandidateLimit:40,beamRootTopK:16,beamEntropyRoots:13,beamCoverageRoots:3,beamSearchTimeMs:850,workerCount:2,strategy:"balanced",averageWeight:0.7,worstWeighting:0.3,openingBookEnabled:true,typingMode:"verified-raf",framesPerKey:2,waitMs:20000,keyTimeoutMs:1200,keyRetries:3};
 const URLS={
  guesses:"https://gist.githubusercontent.com/dracos/dd0668f281e685bad51479e5acaadb93/raw/valid-wordle-words.txt",
@@ -43,17 +43,32 @@ async function loadAnswerBook(){
  // Historical solutions are valid future answers now that NYT recycles old words.
  // Merge them into the active answer pool; keep the historical set for provenance/metrics.
  for(const word of historicalWords)words.add(word);
- return {words:[...words],date:meta.wordle_date,scheduled,historicalWords,historicalCount:historicalWords.length};
+ const originalWords=[...new Set((book.past||[]).filter(w=>/^[a-z]{5}$/i.test(w)).map(w=>w.toLowerCase()))];
+ const originalSet=new Set(originalWords);
+ const historyRecords=Object.entries(dated).filter(([date,word])=>date<meta.wordle_date&&/^[a-z]{5}$/i.test(word)).sort((a,b)=>a[0].localeCompare(b[0])).map(([date,word])=>({date,word:word.toLowerCase()}));
+ const seen=new Set(),recentGroups={original:0,reused:0,outside:0},recent=historyRecords.slice(-180);
+ for(const item of historyRecords){const group=!originalSet.has(item.word)?"outside":seen.has(item.word)?"reused":"original";item.group=group;seen.add(item.word);}
+ for(const item of recent)recentGroups[item.group]++;
+ const alpha=0.5,total=recent.length+3*alpha;
+ const groupShares={original:(recentGroups.original+alpha)/total,reused:(recentGroups.reused+alpha)/total,outside:(recentGroups.outside+alpha)/total};
+ const usedHistoryWords=[...seen,...historicalWords];
+ return {words:[...words],date:meta.wordle_date,scheduled,historicalWords,historicalCount:historicalWords.length,originalWords,historyRecords,groupShares,recentGroups,historyWindow:recent.length,usedHistoryWords};
 }
 const [guessWords,answerBook]=await Promise.all([loadList(URLS.guesses),loadAnswerBook()]);
 const answerWords=answerBook.words;
 const answerSet=new Set(answerWords);
 const historicalSet=new Set(answerBook.historicalWords||[]);
+const originalSet=new Set(answerBook.originalWords||[]);
+const usedHistorySet=new Set(answerBook.usedHistoryWords||[]);
+const priorGroupCounts={original:0,reused:0,outside:0};
+for(const word of answerWords){const group=!originalSet.has(word)?"outside":usedHistorySet.has(word)?"reused":"original";priorGroupCounts[group]++;}
+function groupForWord(word){return !originalSet.has(word)?"outside":usedHistorySet.has(word)?"reused":"original";}
 function record(word){
  const chars=new Uint8Array(5);let mask=0;
  for(let i=0;i<5;i++){chars[i]=word.charCodeAt(i)-97;mask|=1<<chars[i];}
  const positions=new Uint8Array(26);for(let i=0;i<5;i++)positions[chars[i]]|=1<<i;
- return {word,chars,mask,positions,answer:answerSet.has(word),historical:historicalSet.has(word)};
+ const priorGroup=groupForWord(word),share=answerBook.groupShares[priorGroup]||0,count=priorGroupCounts[priorGroup]||1;
+ return {word,chars,mask,positions,answer:answerSet.has(word),historical:historicalSet.has(word),priorGroup,prior:share/count};
 }
 const dictionary=guessWords.map(record),answers=answerWords.map(record);
 // Every known answer must also be available as a legal guess, even if an older
@@ -186,11 +201,12 @@ function workerMain(){
   for(let gi=0;gi<d.guesses.length;gi++){
    const g=d.guesses[gi],offset=gi*total;buckets.fill(0);let worst=0;
    for(let ai=0;ai<total;ai++){const code=score(g,d.pool[ai]);matrix[offset+ai]=code;const n=++buckets[code];if(n>worst)worst=n;}
-   let entropy=0,expected=0;for(const n of buckets)if(n){const p=n/total;entropy-=p*Math.log2(p);expected+=n*n/total;}
-   const candidate=d.candidateKeys.has(g.join("")),frequency=frequencyScore(g,d.pool);
+   const priorTotal=(d.priorWeights||[]).reduce((sum,x)=>sum+x,0)||total,priorBuckets=new Float64Array(243);for(let ai=0;ai<total;ai++)priorBuckets[matrix[offset+ai]]+=(d.priorWeights?.[ai]||1)/priorTotal;
+   let entropy=0,expected=0,priorWorst=0;for(const p of priorBuckets)if(p){entropy-=p*Math.log2(p);expected+=p*p*total;if(p>priorWorst)priorWorst=p;}
+   const candidate=d.candidateKeys.has(g.join("")),frequency=frequencyScore(g,d.pool),priorProbability=d.priorByWord?.[g.join("")]||0;
    const adaptive=total<=10?{entropyWeight:42,expectedWeight:1.15,worstWeight:0.8}:total<=40?{entropyWeight:70,expectedWeight:0.75,worstWeight:0.45}:d.weights;
    const points=entropy*adaptive.entropyWeight-expected*adaptive.expectedWeight-worst*adaptive.worstWeight+(candidate?d.weights.candidateBonus:0);
-   const diversity=Array.from(new Set(g)).filter(c=>!(usedMask&(1<<c))).length;out.push({chars:Array.from(g),entropy,worst,expectedRemaining:expected,frequency,diversity,candidate,efficiency:d.answerKeys.has(g.join(""))?1:0,points,duplicateLetters:new Set(g).size<5,searchDepth:1,expectedTurns:null,worstTurns:null,searchComplete:false,matrixIndex:gi});
+   const diversity=Array.from(new Set(g)).filter(c=>!(usedMask&(1<<c))).length;out.push({chars:Array.from(g),entropy,worst:priorWorst*total,expectedRemaining:expected,priorProbability,frequency,diversity,candidate,efficiency:d.answerKeys.has(g.join(""))?1:0,points,duplicateLetters:new Set(g).size<5,searchDepth:1,expectedTurns:null,worstTurns:null,searchComplete:false,matrixIndex:gi});
    if(gi%100===0)self.postMessage({type:"progress",id:d.id,part:d.part,done:gi,total:d.guesses.length});
   }
   out.sort((a,b)=>rankCompare(a,b,d.turnsLeft));
@@ -266,13 +282,12 @@ function advancedMetrics(guess,pool,rows=[]){
 }
 function evalOne(guess,pool){
  const overall=new Uint16Array(26),positions=Array.from({length:5},()=>new Uint16Array(26));for(const a of pool){const seen=new Set();for(let i=0;i<5;i++){const c=a.chars[i];positions[i][c]++;if(!seen.has(c)){overall[c]++;seen.add(c);}}}let frequency=0;const usedLetters=new Set();for(let i=0;i<5;i++){const c=guess.chars[i];if(!usedLetters.has(c)){frequency+=overall[c]/pool.length;usedLetters.add(c);}frequency+=positions[i][c]/pool.length;}frequency=pool.length?frequency/10:0;
- const buckets=new Uint32Array(243);let worst=0;
- for(const answer of pool){const n=++buckets[scoreCode(guess,answer)];if(n>worst)worst=n;}
- let entropy=0,expected=0;
- for(const n of buckets)if(n){const p=n/pool.length;entropy-=p*Math.log2(p);expected+=n*n/pool.length;}
- const candidate=pool.some(a=>a.word===guess.word);
+ const buckets=new Float64Array(243);let worst=0,priorTotal=pool.reduce((sum,a)=>sum+(a.prior||1),0)||pool.length;
+ for(const answer of pool){const p=(answer.prior||1)/priorTotal,code=scoreCode(guess,answer);buckets[code]+=p;if(buckets[code]>worst)worst=buckets[code];}
+ let entropy=0,expected=0;for(const p of buckets)if(p){entropy-=p*Math.log2(p);expected+=p*p*pool.length;}
+ const candidateRecord=pool.find(a=>a.word===guess.word),candidate=!!candidateRecord,priorProbability=candidateRecord?(candidateRecord.prior||0)/priorTotal:0;
  const adaptive=CFG.adaptiveStrategyEnabled?strategyProfile(pool.length,6-history.length):CFG;
- return {word:guess.word,entropy,worst,expectedRemaining:expected,frequency,candidate,efficiency:guess.answer?1:0,duplicateLetters:new Set(guess.word).size<5,points:entropy*adaptive.entropyWeight-expected*adaptive.expectedWeight-worst*adaptive.worstWeight+(candidate?CFG.candidateBonus:0)};
+ return {word:guess.word,entropy,worst:worst*pool.length,expectedRemaining:expected,priorProbability,frequency,candidate,efficiency:guess.answer?1:0,duplicateLetters:new Set(guess.word).size<5,points:entropy*adaptive.entropyWeight-expected*adaptive.expectedWeight-worst*pool.length*adaptive.worstWeight+(candidate?CFG.candidateBonus:0)};
 }
 async function evalSliced(guesses,pool,rows=[]){
  const out=[];let i=0;
@@ -303,7 +318,7 @@ function rankGuesses(pool,rows){
  return new Promise((resolve,reject)=>{
   const timeout=setTimeout(()=>{pending.delete(id);reject(Error("Search exceeded its time limit; no guess was submitted."));},Math.max(CFG.searchTimeMs,CFG.beamSearchTimeMs)+5000);
   pending.set(id,{resolve,reject,timeout,parts,remaining:parts,results:[],turnsLeft:6-rows.length});
-  for(let i=0;i<parts;i++)workers[i].postMessage({type:"rank",id,part:i,guesses:shards[i],pool:pool.map(w=>Array.from(w.chars)),candidateKeys:new Set(pool.map(w=>w.word)),weights:{entropyWeight:CFG.entropyWeight,expectedWeight:CFG.expectedWeight,worstWeight:CFG.worstWeight,candidateBonus:CFG.candidateBonus},usedLettersMask:rows.reduce((mask,r)=>{for(const c of r.word)mask|=1<<(c.charCodeAt(0)-97);return mask;},0),turnsLeft:6-rows.length,answerKeys:answerSet,legalGuesses:options.map(w=>Array.from(w.chars)),hardMode,searchDepth:CFG.searchDepth,timeBudgetMs:beamTier?CFG.beamSearchTimeMs:CFG.searchTimeMs,searchRootTopK:CFG.searchRootTopK,exactCandidateLimit:CFG.exactCandidateLimit,beamLookaheadEnabled:CFG.beamLookaheadEnabled,beamCandidateLimit:CFG.beamCandidateLimit,beamRootTopK:CFG.beamRootTopK,beamEntropyRoots:CFG.beamEntropyRoots,strategy:CFG.strategy,averageWeight:CFG.averageWeight,worstWeighting:CFG.worstWeighting});
+  for(let i=0;i<parts;i++)workers[i].postMessage({type:"rank",id,part:i,guesses:shards[i],pool:pool.map(w=>Array.from(w.chars)),candidateKeys:new Set(pool.map(w=>w.word)),weights:{entropyWeight:CFG.entropyWeight,expectedWeight:CFG.expectedWeight,worstWeight:CFG.worstWeight,candidateBonus:CFG.candidateBonus},usedLettersMask:rows.reduce((mask,r)=>{for(const c of r.word)mask|=1<<(c.charCodeAt(0)-97);return mask;},0),turnsLeft:6-rows.length,answerKeys:answerSet,legalGuesses:options.map(w=>Array.from(w.chars)),hardMode,priorWeights:pool.map(w=>w.prior||1),priorByWord:Object.fromEntries(pool.map(w=>[w.word,w.prior||0])),searchDepth:CFG.searchDepth,timeBudgetMs:beamTier?CFG.beamSearchTimeMs:CFG.searchTimeMs,searchRootTopK:CFG.searchRootTopK,exactCandidateLimit:CFG.exactCandidateLimit,beamLookaheadEnabled:CFG.beamLookaheadEnabled,beamCandidateLimit:CFG.beamCandidateLimit,beamRootTopK:CFG.beamRootTopK,beamEntropyRoots:CFG.beamEntropyRoots,strategy:CFG.strategy,averageWeight:CFG.averageWeight,worstWeighting:CFG.worstWeighting});
  });
 }
 function strategyCoach(){
@@ -742,6 +757,7 @@ function selfTest(){
  check("current answer stays in active pool",()=>{assert(answerSet.has("agave"),"Current answer AGAVE missing.");assert(!historicalSet.has("agave"),"Current answer was incorrectly marked historical.");});
   check("8.7 advanced metrics are bounded",()=>{const pool=["catch","hatch","match","watch"].map(record),guess=record("watch"),m=advancedMetrics(guess,pool,[]);for(const k of ["pair","snd","bal","cert"])assert(Number.isFinite(m[k])&&m[k]>=0&&m[k]<=100,"Invalid "+k+" metric.");assert(m.snd>0,"Same-ending distinction did not detect a separated pair.");assert(m.cov===5&&m.rep===0,"Letter coverage/repetition incorrect.");});
  check("adaptive strategy profiles cover all game phases",()=>{assert(strategyProfile(120,6).phase==="opening","Opening profile missing.");assert(strategyProfile(20,4).phase==="midgame","Midgame profile missing.");assert(strategyProfile(4,2).phase==="endgame","Endgame profile missing.");});
+ check("historical prior groups cover the active answer pool",()=>{assert(Object.values(answerBook.groupShares).every(x=>Number.isFinite(x)&&x>0),"Historical group shares are invalid.");assert(Object.values(priorGroupCounts).reduce((a,b)=>a+b,0)===answers.length,"Prior group counts do not cover the answer pool.");assert(answers.every(a=>Number.isFinite(a.prior)&&a.prior>0),"An answer has no prior.");});
  check("opening word exists",()=>assert(byWord.has(CFG.opening),"SALET unavailable."));
  console.table(tests);return tests;
 }
@@ -795,7 +811,7 @@ observer.observe(document.body,{subtree:true,childList:true,attributes:true,char
 window.WordBot={
  version:VERSION,site:{...SITE},config:CFG,strategyMemory,saveStrategyMemory,strategyProfile,stats:{FREQ:"small frequency tie-break from remaining-answer letter and position frequencies",PAIR:"distinguished answer-pair percentage",SND:"weighted same-ending pair distinction",ISO:"singleton feedback groups",BAL:"normalised feedback entropy",COLL:"colliding answer-pair count",UNIQ:"unique feedback patterns",SPLIT:"largest-group reduction",COV:"distinct letters tested",REP:"repeated letter count",GRY:"average grey tiles",ABS:"average confirmed absent letters",NEW:"previously untested letters",CERT:"percentage of answers isolated by feedback",DEPTH:"lookahead expected/worst turns"},decisionLog,diagnose,benchmarkOpenings,calibrate,
  get lastBenchmark(){try{return JSON.parse(localStorage.getItem("wordbot-diamond-last-benchmark-v1")||"null");}catch(e){return null;}},
- get benchmarkHistory(){try{return JSON.parse(localStorage.getItem("wordbot-diamond-benchmark-history-v1")||"[]");}catch(e){return []; }},get fullAccuracy(){try{return JSON.parse(localStorage.getItem("wordbot-diamond-full-accuracy-v1")||"null");}catch(e){return null;}},get searchWorkers(){return workers.length;},answerBook:{date:answerBook.date,count:answerWords.length,historicalCount:historicalSet.size,historicalCoverage:{from:"2021-06-19",through:"2026-12-11"},scheduled:answerBook.scheduled},suggest,step,autoSolve,syncBoard,benchmark,benchmarkSpeed,selfTest,strategyCoach,pressKey,typeWord,
+ get benchmarkHistory(){try{return JSON.parse(localStorage.getItem("wordbot-diamond-benchmark-history-v1")||"[]");}catch(e){return []; }},get fullAccuracy(){try{return JSON.parse(localStorage.getItem("wordbot-diamond-full-accuracy-v1")||"null");}catch(e){return null;}},get searchWorkers(){return workers.length;},answerBook:{date:answerBook.date,count:answerWords.length,historicalCount:historicalSet.size,historicalCoverage:{from:"2021-06-19",through:"2026-12-11"},scheduled:answerBook.scheduled},historicalPrior:{window:answerBook.historyWindow,groupShares:answerBook.groupShares,recentCounts:answerBook.recentGroups,candidateGroupCounts:priorGroupCounts,method:"180-answer rolling three-group empirical prior with additive smoothing"},suggest,step,autoSolve,syncBoard,benchmark,benchmarkSpeed,selfTest,strategyCoach,pressKey,typeWord,
  score:(g,a)=>decode(scoreCode(byWord.get(g),byWord.get(a))),
  get candidates(){return candidates.map(x=>x.word);},get history(){return history.map(x=>({...x}));},
  get rankings(){return rankings.map(x=>({...x}));},get decisionHistory(){return decisionLog.map(x=>({...x}));},get hardMode(){return hardMode;},
