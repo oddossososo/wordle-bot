@@ -15,6 +15,14 @@ const URLS={
 };
 const SITE=(()=>{const host=location.hostname.toLowerCase(),m=location.pathname.match(/\/(\d{4})\/(\d{2})\/(\d{2})(?:\/|$)/);return host==="www.nytimes.com"||host.endsWith(".nytimes.com")?{id:"nyt",label:"NYT Wordle",mode:"nyt"}:host==="wordle.linkaiwu.com"?{id:"linkaiwu-archive",label:"Linkaiwu Wordle Archive",mode:"adaptive",date:m?m.slice(1).join("-"):null}:host==="mywordle.strivemath.com"?{id:"strivemath",label:"StriveMath MyWordle",mode:"adaptive",date:null}:{id:"generic",label:"Generic Wordle",mode:"adaptive",date:null};})();
 const P=[1,3,9,27,81],sleep=ms=>new Promise(r=>setTimeout(r,ms)),raf=()=>new Promise(r=>requestAnimationFrame(r));
+const MEMORY_KEY="wordbot-diamond-experimental-memory-v1";
+let strategyMemory=(()=>{try{const x=JSON.parse(localStorage.getItem(MEMORY_KEY)||"{}");return x&&typeof x==="object"?x:{ };}catch{return {};}})();
+function saveStrategyMemory(){try{localStorage.setItem(MEMORY_KEY,JSON.stringify(strategyMemory));return true;}catch{return false;}}
+function strategyProfile(candidateCount,turnsLeft){
+ if(candidateCount<=5||turnsLeft<=2)return {phase:"endgame",entropyWeight:42,expectedWeight:1.15,worstWeight:0.8,averageWeight:0.55,worstWeighting:0.45};
+ if(candidateCount<=40)return {phase:"midgame",entropyWeight:70,expectedWeight:0.75,worstWeight:0.45,averageWeight:0.7,worstWeighting:0.3};
+ return {phase:"opening",entropyWeight:CFG.entropyWeight,expectedWeight:CFG.expectedWeight,worstWeight:CFG.worstWeight,averageWeight:CFG.averageWeight,worstWeighting:CFG.worstWeighting};
+}
 let destroyed=false,busy=false,hardMode=false,history=[],candidates=[],eliminatedMask=0;
 let observer=null,scanTimer=0,workers=[],workerURL=null,jobId=0,lastSignature="",rankings=[],nextGuess=null,nextForSignature="",decisionLog=[];
 const pending=new Map();
@@ -52,6 +60,9 @@ const dictionary=guessWords.map(record),answers=answerWords.map(record);
 // accepted-guess dictionary omitted it. Keep the original dictionary for reference.
 const guessDictionary=[...new Map(dictionary.concat(answers).map(x=>[x.word,x])).values()];
 const byWord=new Map(guessDictionary.map(x=>[x.word,x]));
+if(CFG.adaptiveOpeningEnabled&&typeof strategyMemory.bestOpening==="string"&&byWord.has(strategyMemory.bestOpening))CFG.opening=strategyMemory.bestOpening;
+if(!Array.isArray(strategyMemory.openingResults))strategyMemory.openingResults=[];
+if(!Array.isArray(strategyMemory.decisions))strategyMemory.decisions=[];
 if(!byWord.has(CFG.opening))throw Error("SALET is missing from the valid guess list.");
 
 function rawScoreCode(g,a){
@@ -260,7 +271,7 @@ function evalOne(guess,pool){
  let entropy=0,expected=0;
  for(const n of buckets)if(n){const p=n/pool.length;entropy-=p*Math.log2(p);expected+=n*n/pool.length;}
  const candidate=pool.some(a=>a.word===guess.word);
- const adaptive=pool.length<=10?{entropyWeight:42,expectedWeight:1.15,worstWeight:0.8}:pool.length<=40?{entropyWeight:70,expectedWeight:0.75,worstWeight:0.45}:CFG;
+ const adaptive=CFG.adaptiveStrategyEnabled?strategyProfile(pool.length,6-history.length):CFG;
  return {word:guess.word,entropy,worst,expectedRemaining:expected,frequency,candidate,efficiency:guess.answer?1:0,duplicateLetters:new Set(guess.word).size<5,points:entropy*adaptive.entropyWeight-expected*adaptive.expectedWeight-worst*adaptive.worstWeight+(candidate?CFG.candidateBonus:0)};
 }
 async function evalSliced(guesses,pool,rows=[]){
@@ -335,8 +346,9 @@ async function calculateSuggestion(){
  if(candidates.length===1)return candidates[0].word;
  rankings=await rankGuesses(candidates,history);
  if(!rankings.length)throw Error("No legal unused guess remains.");
- decisionLog.push({turn:history.length+1,candidates:candidates.length,legalGuessesEvaluated:hardMode?dictionary.filter(w=>matchesHardMode(w,history)&&!history.some(r=>r.word===w.word)).length:dictionary.length-history.length,selected:rankings[0].word,rankings:rankings.map(x=>({...x})),strategy:CFG.strategy,depth:CFG.searchDepth,time:new Date().toISOString()});
- if(decisionLog.length>30)decisionLog.shift();
+ const decision={turn:history.length+1,candidates:candidates.length,legalGuessesEvaluated:hardMode?dictionary.filter(w=>matchesHardMode(w,history)&&!history.some(r=>r.word===w.word)).length:dictionary.length-history.length,selected:rankings[0].word,rankings:rankings.map(x=>({...x})),strategy:CFG.strategy,profile:strategyProfile(candidates.length,6-history.length),depth:CFG.searchDepth,time:new Date().toISOString()};
+ decisionLog.push(decision);if(decisionLog.length>30)decisionLog.shift();
+ if(CFG.strategyMemoryEnabled){strategyMemory.decisions.push({turn:decision.turn,candidates:decision.candidates,selected:decision.selected,phase:decision.profile.phase,time:decision.time});strategyMemory.decisions=strategyMemory.decisions.slice(-100);saveStrategyMemory();}
  // Always use the exact first-ranked entry so the big suggestion,
  // top ranking row, Step and Auto-Solve all use the same word.
  return rankings[0].word;
@@ -681,7 +693,9 @@ async function benchmarkOpenings(options={}){
  const openings=(options.openings||["salet","crane","trace","slate","raise","arise","stare","soare","roate","tares","rates","tears","later","irate"]).map(x=>String(x).toLowerCase()).filter((x,i,a)=>byWord.has(x)&&a.indexOf(x)===i);
  const results=[];
  try{for(const opening of openings){let total=0,wins=0,dist=Array(7).fill(0),failures=[];for(let i=0;i<sample;i++){const target=answers[Math.floor(i*answers.length/sample)];let pool=answers.slice(),rows=[],solvedAt=0;for(let turn=1;turn<=6;turn++){let guess;if(turn===1)guess=byWord.get(opening);else{const ranked=await rankGuesses(pool,rows);guess=byWord.get(ranked[0]?.word);}if(!guess)break;const code=scoreCode(guess,target);if(code===242){solvedAt=turn;break;}rows.push({word:guess.word,code,pattern:decode(code)});pool=pool.filter(a=>matches(a,rows));if(!pool.length)break;}if(solvedAt){wins++;total+=solvedAt;dist[solvedAt]++;}else{dist[0]++;failures.push(target.word);}}results.push({opening,sample,wins,losses:sample-wins,winRate:wins/sample*100,average:wins?total/wins:null,averageWithLossPenalty:(total+failures.length*7)/sample,lossPenalty:7,distribution,failures});setStatus("Opening benchmark · "+opening+" complete");await sleep(0);}}finally{busy=false;}
- results.sort((a,b)=>(b.winRate-a.winRate)||((a.average??99)-(b.average??99)));console.table(results);return results;
+ results.sort((a,b)=>(b.winRate-a.winRate)||((a.average??99)-(b.average??99)));
+ if(results.length&&CFG.adaptiveOpeningEnabled&&options.applyBest!==false){const best=results[0];CFG.opening=best.opening;strategyMemory.bestOpening=best.opening;strategyMemory.openingResults.push({opening:best.opening,sample:best.sample,average:best.average,winRate:best.winRate,completedAt:new Date().toISOString()});strategyMemory.openingResults=strategyMemory.openingResults.slice(-30);saveStrategyMemory();setStatus("Adaptive opener selected · "+best.opening.toUpperCase()+" · "+(best.average??0).toFixed(3)+" average");}
+ console.table(results);return results;
 }
 
 async function calibrate(options={}){
@@ -757,12 +771,13 @@ hud.innerHTML=[
 '<label style="margin-top:8px"><input type="checkbox" id="wb-hard"> Hard Mode</label>',
 '<label style="margin-top:6px"><input type="checkbox" id="wb-beam" checked> 9–40 beam lookahead</label>',
 '<label style="margin-top:6px"><input type="checkbox" id="wb-paced"> Verify every key (2-frame pacing)</label>',
-'<div style="font-weight:800;margin-top:12px">Top guesses</div><div id="wb-rankings"></div><button id="wb-coach">Strategy Coach</button><div class="muted" id="wb-coach-result"></div><button id="wb-tests">Run regression tests</button></main>'
+'<div style="font-weight:800;margin-top:12px">Top guesses</div><div id="wb-rankings"></div><button id="wb-opener">Benchmark & select opener</button><button id="wb-coach">Strategy Coach</button><div class="muted" id="wb-coach-result"></div><button id="wb-tests">Run regression tests</button></main>'
 ].join("");document.body.appendChild(hud);
 hud.querySelector("#wb-expand").onclick=()=>{const x=hud.querySelector("#wb-candidates");x.style.display=x.style.display==="block"?"none":"block";};
 hud.querySelector("#wb-step").onclick=step;hud.querySelector("#wb-auto").onclick=autoSolve;
 hud.querySelector("#wb-bench").onclick=()=>benchmark({limit:100}).catch(e=>setStatus(e.message));
 hud.querySelector("#wb-tests").onclick=selfTest;
+hud.querySelector("#wb-opener").onclick=()=>benchmarkOpenings({limit:150,applyBest:true}).catch(e=>setStatus("Opening benchmark: "+e.message));
 hud.querySelector("#wb-coach").onclick=()=>{try{const r=strategyCoach();if(!r.available)setStatus(r.message);else{setStatus((r.trap?"Trap detected · ":"Coach recommends ")+r.word.toUpperCase());console.table(r.top);}}catch(e){setStatus("Strategy Coach: "+e.message);}};
 hud.querySelector("#wb-hard").onchange=e=>{hardMode=e.target.checked;suggest().then(setNext).catch(x=>setStatus(x.message));};
 hud.querySelector("#wb-beam").onchange=e=>{CFG.beamLookaheadEnabled=e.target.checked;nextGuess=null;nextForSignature="";suggest().then(setNext).catch(x=>setStatus(x.message));setStatus("9–40 beam lookahead "+(CFG.beamLookaheadEnabled?"enabled":"disabled"));};
@@ -777,7 +792,7 @@ createWorker();
 observer=new MutationObserver(()=>{clearTimeout(scanTimer);scanTimer=setTimeout(()=>{if(!busy&&!destroyed)syncBoard().catch(e=>setStatus(e.message));},350);});
 observer.observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});
 window.WordBot={
- version:VERSION,site:{...SITE},config:CFG,stats:{FREQ:"small frequency tie-break from remaining-answer letter and position frequencies",PAIR:"distinguished answer-pair percentage",SND:"weighted same-ending pair distinction",ISO:"singleton feedback groups",BAL:"normalised feedback entropy",COLL:"colliding answer-pair count",UNIQ:"unique feedback patterns",SPLIT:"largest-group reduction",COV:"distinct letters tested",REP:"repeated letter count",GRY:"average grey tiles",ABS:"average confirmed absent letters",NEW:"previously untested letters",CERT:"percentage of answers isolated by feedback",DEPTH:"lookahead expected/worst turns"},decisionLog,diagnose,benchmarkOpenings,calibrate,
+ version:VERSION,site:{...SITE},config:CFG,strategyMemory,saveStrategyMemory,strategyProfile,stats:{FREQ:"small frequency tie-break from remaining-answer letter and position frequencies",PAIR:"distinguished answer-pair percentage",SND:"weighted same-ending pair distinction",ISO:"singleton feedback groups",BAL:"normalised feedback entropy",COLL:"colliding answer-pair count",UNIQ:"unique feedback patterns",SPLIT:"largest-group reduction",COV:"distinct letters tested",REP:"repeated letter count",GRY:"average grey tiles",ABS:"average confirmed absent letters",NEW:"previously untested letters",CERT:"percentage of answers isolated by feedback",DEPTH:"lookahead expected/worst turns"},decisionLog,diagnose,benchmarkOpenings,calibrate,
  get lastBenchmark(){try{return JSON.parse(localStorage.getItem("wordbot-diamond-last-benchmark-v1")||"null");}catch(e){return null;}},
  get benchmarkHistory(){try{return JSON.parse(localStorage.getItem("wordbot-diamond-benchmark-history-v1")||"[]");}catch(e){return []; }},get fullAccuracy(){try{return JSON.parse(localStorage.getItem("wordbot-diamond-full-accuracy-v1")||"null");}catch(e){return null;}},get searchWorkers(){return workers.length;},answerBook:{date:answerBook.date,count:answerWords.length,historicalCount:historicalSet.size,historicalCoverage:{from:"2021-06-19",through:"2026-12-11"},scheduled:answerBook.scheduled},suggest,step,autoSolve,syncBoard,benchmark,benchmarkSpeed,selfTest,strategyCoach,pressKey,typeWord,
  score:(g,a)=>decode(scoreCode(byWord.get(g),byWord.get(a))),
