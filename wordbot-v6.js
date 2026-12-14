@@ -3,7 +3,7 @@
 if (window.WordBot?.destroy) window.WordBot.destroy();
 
 const VERSION="8.7 beta · historical prior v1";
-const CFG={opening:"salet",adaptiveStrategyEnabled:true,adaptiveOpeningEnabled:true,strategyMemoryEnabled:true,rankingMode:"adaptive",candidateOnlyAt:0,lateCandidateOnlyAt:0,lateGameFromRow:4,entropyWeight:100,expectedWeight:0.45,worstWeight:0.25,candidateBonus:0.15,searchDepth:Infinity,searchTimeMs:5000,searchRootTopK:18,exactCandidateLimit:8,beamLookaheadEnabled:true,beamCandidateLimit:40,beamRootTopK:16,beamEntropyRoots:13,beamCoverageRoots:3,beamSearchTimeMs:850,workerCount:2,strategy:"balanced",averageWeight:0.7,worstWeighting:0.3,openingBookEnabled:true,typingMode:"verified-raf",framesPerKey:2,waitMs:20000,keyTimeoutMs:1200,keyRetries:3};
+const CFG={opening:"salet",adaptiveStrategyEnabled:true,adaptiveOpeningEnabled:true,strategyMemoryEnabled:true,historicalPriorEnabled:true,rankingMode:"adaptive",candidateOnlyAt:0,lateCandidateOnlyAt:0,lateGameFromRow:4,entropyWeight:100,expectedWeight:0.45,worstWeight:0.25,candidateBonus:0.15,searchDepth:Infinity,searchTimeMs:5000,searchRootTopK:18,exactCandidateLimit:8,beamLookaheadEnabled:true,beamCandidateLimit:40,beamRootTopK:16,beamEntropyRoots:13,beamCoverageRoots:3,beamSearchTimeMs:850,workerCount:2,strategy:"balanced",averageWeight:0.7,worstWeighting:0.3,openingBookEnabled:true,typingMode:"verified-raf",framesPerKey:2,waitMs:20000,keyTimeoutMs:1200,keyRetries:3};
 const URLS={
  guesses:"https://gist.githubusercontent.com/dracos/dd0668f281e685bad51479e5acaadb93/raw/valid-wordle-words.txt",
  book:"https://raw.githubusercontent.com/oddossososo/wordle-bot/main/wordle-answer-book.json",
@@ -284,10 +284,10 @@ function advancedMetrics(guess,pool,rows=[]){
 }
 function evalOne(guess,pool){
  const overall=new Uint16Array(26),positions=Array.from({length:5},()=>new Uint16Array(26));for(const a of pool){const seen=new Set();for(let i=0;i<5;i++){const c=a.chars[i];positions[i][c]++;if(!seen.has(c)){overall[c]++;seen.add(c);}}}let frequency=0;const usedLetters=new Set();for(let i=0;i<5;i++){const c=guess.chars[i];if(!usedLetters.has(c)){frequency+=overall[c]/pool.length;usedLetters.add(c);}frequency+=positions[i][c]/pool.length;}frequency=pool.length?frequency/10:0;
- const buckets=new Float64Array(243);let worst=0,priorTotal=pool.reduce((sum,a)=>sum+(a.prior||1),0)||pool.length;
- for(const answer of pool){const p=(answer.prior||1)/priorTotal,code=scoreCode(guess,answer);buckets[code]+=p;if(buckets[code]>worst)worst=buckets[code];}
+ const buckets=new Float64Array(243);let worst=0,priorTotal=pool.reduce((sum,a)=>sum+(CFG.historicalPriorEnabled?(a.prior||1):1),0)||pool.length;
+ for(const answer of pool){const p=(CFG.historicalPriorEnabled?(answer.prior||1):1)/priorTotal,code=scoreCode(guess,answer);buckets[code]+=p;if(buckets[code]>worst)worst=buckets[code];}
  let entropy=0,expected=0;for(const p of buckets)if(p){entropy-=p*Math.log2(p);expected+=p*p*pool.length;}
- const candidateRecord=pool.find(a=>a.word===guess.word),candidate=!!candidateRecord,priorProbability=candidateRecord?(candidateRecord.prior||0)/priorTotal:0;
+ const candidateRecord=pool.find(a=>a.word===guess.word),candidate=!!candidateRecord,priorProbability=candidateRecord?(CFG.historicalPriorEnabled?(candidateRecord.prior||0):1)/priorTotal:0;
  const adaptive=CFG.adaptiveStrategyEnabled?strategyProfile(pool.length,6-history.length):CFG;
  return {word:guess.word,entropy,worst:worst*pool.length,expectedRemaining:expected,priorProbability,frequency,candidate,efficiency:guess.answer?1:0,duplicateLetters:new Set(guess.word).size<5,points:entropy*adaptive.entropyWeight-expected*adaptive.expectedWeight-worst*pool.length*adaptive.worstWeight+(candidate?CFG.candidateBonus:0)};
 }
@@ -320,7 +320,7 @@ function rankGuesses(pool,rows){
  return new Promise((resolve,reject)=>{
   const timeout=setTimeout(()=>{pending.delete(id);reject(Error("Search exceeded its time limit; no guess was submitted."));},Math.max(CFG.searchTimeMs,CFG.beamSearchTimeMs)+5000);
   pending.set(id,{resolve,reject,timeout,parts,remaining:parts,results:[],turnsLeft:6-rows.length});
-  for(let i=0;i<parts;i++)workers[i].postMessage({type:"rank",id,part:i,guesses:shards[i],pool:pool.map(w=>Array.from(w.chars)),candidateKeys:new Set(pool.map(w=>w.word)),weights:{entropyWeight:CFG.entropyWeight,expectedWeight:CFG.expectedWeight,worstWeight:CFG.worstWeight,candidateBonus:CFG.candidateBonus},usedLettersMask:rows.reduce((mask,r)=>{for(const c of r.word)mask|=1<<(c.charCodeAt(0)-97);return mask;},0),turnsLeft:6-rows.length,answerKeys:answerSet,legalGuesses:options.map(w=>Array.from(w.chars)),hardMode,priorWeights:pool.map(w=>(w.prior||1)/(pool.reduce((sum,a)=>sum+(a.prior||1),0)||pool.length)),priorByWord:Object.fromEntries(pool.map(w=>[w.word,(w.prior||1)/(pool.reduce((sum,a)=>sum+(a.prior||1),0)||pool.length)])),searchDepth:CFG.searchDepth,timeBudgetMs:beamTier?CFG.beamSearchTimeMs:CFG.searchTimeMs,searchRootTopK:CFG.searchRootTopK,exactCandidateLimit:CFG.exactCandidateLimit,beamLookaheadEnabled:CFG.beamLookaheadEnabled,beamCandidateLimit:CFG.beamCandidateLimit,beamRootTopK:CFG.beamRootTopK,beamEntropyRoots:CFG.beamEntropyRoots,strategy:CFG.strategy,averageWeight:CFG.averageWeight,worstWeighting:CFG.worstWeighting});
+  for(let i=0;i<parts;i++)workers[i].postMessage({type:"rank",id,part:i,guesses:shards[i],pool:pool.map(w=>Array.from(w.chars)),candidateKeys:new Set(pool.map(w=>w.word)),weights:{entropyWeight:CFG.entropyWeight,expectedWeight:CFG.expectedWeight,worstWeight:CFG.worstWeight,candidateBonus:CFG.candidateBonus},usedLettersMask:rows.reduce((mask,r)=>{for(const c of r.word)mask|=1<<(c.charCodeAt(0)-97);return mask;},0),turnsLeft:6-rows.length,answerKeys:answerSet,legalGuesses:options.map(w=>Array.from(w.chars)),hardMode,priorWeights:pool.map(w=>CFG.historicalPriorEnabled?(w.prior||1)/(pool.reduce((sum,a)=>sum+(a.prior||1),0)||pool.length):1/pool.length),priorByWord:Object.fromEntries(pool.map(w=>[w.word,CFG.historicalPriorEnabled?(w.prior||1)/(pool.reduce((sum,a)=>sum+(a.prior||1),0)||pool.length):1/pool.length])),searchDepth:CFG.searchDepth,timeBudgetMs:beamTier?CFG.beamSearchTimeMs:CFG.searchTimeMs,searchRootTopK:CFG.searchRootTopK,exactCandidateLimit:CFG.exactCandidateLimit,beamLookaheadEnabled:CFG.beamLookaheadEnabled,beamCandidateLimit:CFG.beamCandidateLimit,beamRootTopK:CFG.beamRootTopK,beamEntropyRoots:CFG.beamEntropyRoots,strategy:CFG.strategy,averageWeight:CFG.averageWeight,worstWeighting:CFG.worstWeighting});
  });
 }
 function strategyCoach(){
@@ -630,7 +630,7 @@ async function benchmark(options={}){
  try{
   const baseline=await runPass("8.6 baseline (beam OFF)",false);
   const upgraded=await runPass("8.6 beam tier (beam ON)",true);
-  const result={version:VERSION,mode:"paired baseline-vs-9-to-40-beam",datasetCount:answers.length,sampleCount:limit,elapsedMs:Math.round(performance.now()-started),baseline,upgraded,deltaAverage:upgraded.average-baseline.average,deltaSixPlusLosses:upgraded.sixPlusLosses-baseline.sixPlusLosses,deltaSearchMsPerTurn:upgraded.searchMsPerTurn-baseline.searchMsPerTurn,completedAt:new Date().toISOString()};
+  const result={version:VERSION,historicalPriorEnabled:CFG.historicalPriorEnabled,priorGroups:answerBook.groupShares,mode:"paired baseline-vs-9-to-40-beam",datasetCount:answers.length,sampleCount:limit,elapsedMs:Math.round(performance.now()-started),baseline,upgraded,deltaAverage:upgraded.average-baseline.average,deltaSixPlusLosses:upgraded.sixPlusLosses-baseline.sixPlusLosses,deltaSearchMsPerTurn:upgraded.searchMsPerTurn-baseline.searchMsPerTurn,completedAt:new Date().toISOString()};
   try{localStorage.setItem("wordbot-diamond-full-accuracy-v1",JSON.stringify(result));result.saved=true;}catch(e){result.saved=false;result.storageError=e.message;}
   renderBenchmark(result);
   console.table([
