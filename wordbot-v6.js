@@ -62,6 +62,7 @@ const originalSet=new Set(answerBook.originalWords||[]);
 const usedHistorySet=new Set(answerBook.usedHistoryWords||[]);
 const priorGroupCounts={original:0,reused:0,outside:0};
 for(const word of answerWords){const group=!originalSet.has(word)?"outside":usedHistorySet.has(word)?"reused":"original";priorGroupCounts[group]++;}
+priorGroupCounts.outside=guessWords.filter(word=>!originalSet.has(word)).length;
 function groupForWord(word){return !originalSet.has(word)?"outside":usedHistorySet.has(word)?"reused":"original";}
 function record(word){
  const chars=new Uint8Array(5);let mask=0;
