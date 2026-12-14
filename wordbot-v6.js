@@ -3,7 +3,7 @@
 if (window.WordBot?.destroy) window.WordBot.destroy();
 
 const VERSION="8.7 beta";
-const CFG={opening:"salet",rankingMode:"adaptive",candidateOnlyAt:0,lateCandidateOnlyAt:0,lateGameFromRow:4,entropyWeight:100,expectedWeight:0.45,worstWeight:0.25,candidateBonus:0.15,searchDepth:Infinity,searchTimeMs:5000,searchRootTopK:18,exactCandidateLimit:8,beamLookaheadEnabled:true,beamCandidateLimit:40,beamRootTopK:16,beamEntropyRoots:13,beamCoverageRoots:3,beamSearchTimeMs:850,workerCount:2,strategy:"balanced",averageWeight:0.7,worstWeighting:0.3,openingBookEnabled:true,typingMode:"verified-raf",framesPerKey:2,waitMs:20000,keyTimeoutMs:1200,keyRetries:3};
+const CFG={opening:"salet",adaptiveStrategyEnabled:true,adaptiveOpeningEnabled:true,strategyMemoryEnabled:true,rankingMode:"adaptive",candidateOnlyAt:0,lateCandidateOnlyAt:0,lateGameFromRow:4,entropyWeight:100,expectedWeight:0.45,worstWeight:0.25,candidateBonus:0.15,searchDepth:Infinity,searchTimeMs:5000,searchRootTopK:18,exactCandidateLimit:8,beamLookaheadEnabled:true,beamCandidateLimit:40,beamRootTopK:16,beamEntropyRoots:13,beamCoverageRoots:3,beamSearchTimeMs:850,workerCount:2,strategy:"balanced",averageWeight:0.7,worstWeighting:0.3,openingBookEnabled:true,typingMode:"verified-raf",framesPerKey:2,waitMs:20000,keyTimeoutMs:1200,keyRetries:3};
 const URLS={
  guesses:"https://gist.githubusercontent.com/dracos/dd0668f281e685bad51479e5acaadb93/raw/valid-wordle-words.txt",
  book:"https://raw.githubusercontent.com/oddossososo/wordle-bot/main/wordle-answer-book.json",
@@ -741,6 +741,7 @@ function selfTest(){
  check("answer efficiency recognises all possible answers",()=>{const g=byWord.get(answerWords[0]);assert(g.answer&&evalOne(g,[g]).efficiency===1,"Possible answer was not given answer efficiency.");});
  check("current answer stays in active pool",()=>{assert(answerSet.has("agave"),"Current answer AGAVE missing.");assert(!historicalSet.has("agave"),"Current answer was incorrectly marked historical.");});
   check("8.7 advanced metrics are bounded",()=>{const pool=["catch","hatch","match","watch"].map(record),guess=record("watch"),m=advancedMetrics(guess,pool,[]);for(const k of ["pair","snd","bal","cert"])assert(Number.isFinite(m[k])&&m[k]>=0&&m[k]<=100,"Invalid "+k+" metric.");assert(m.snd>0,"Same-ending distinction did not detect a separated pair.");assert(m.cov===5&&m.rep===0,"Letter coverage/repetition incorrect.");});
+ check("adaptive strategy profiles cover all game phases",()=>{assert(strategyProfile(120,6).phase==="opening","Opening profile missing.");assert(strategyProfile(20,4).phase==="midgame","Midgame profile missing.");assert(strategyProfile(4,2).phase==="endgame","Endgame profile missing.");});
  check("opening word exists",()=>assert(byWord.has(CFG.opening),"SALET unavailable."));
  console.table(tests);return tests;
 }
