@@ -139,7 +139,7 @@ function matchesHardMode(item,rows){
 function workerMain(){
  const P=[1,3,9,27,81];
  function score(g,a){let c0=0,c1=0,c2=0,code=0;for(let i=0;i<5;i++){if(g[i]===a[i])code+=2*P[i];else if(a[i]<9)c0+=1<<(a[i]*3);else if(a[i]<18)c1+=1<<((a[i]-9)*3);else c2+=1<<((a[i]-18)*3);}for(let i=0;i<5;i++){if(g[i]===a[i])continue;const x=g[i],lane=x<9?0:x<18?1:2,shift=(x-(lane===0?0:lane===1?9:18))*3,v=lane===0?c0:lane===1?c1:c2;if(((v>>>shift)&7)!==0){code+=P[i];if(lane===0)c0-=1<<shift;else if(lane===1)c1-=1<<shift;else c2-=1<<shift;}}return code;}
- function rankCompare(a,b,turnsLeft){if(a.searchMetric!=null&&b.searchMetric!=null)return a.searchMetric-b.searchMetric||b.entropy-a.entropy||a.expectedRemaining-b.expectedRemaining||((b.frequency||0)-(a.frequency||0));if(turnsLeft>=4)return b.entropy-a.entropy||a.expectedRemaining-b.expectedRemaining||a.worst-b.worst||((b.frequency||0)-(a.frequency||0))||b.efficiency-a.efficiency||b.points-a.points;if(turnsLeft===3)return a.expectedRemaining-b.expectedRemaining||a.worst-b.worst||b.entropy-a.entropy||((b.frequency||0)-(a.frequency||0))||b.efficiency-a.efficiency||b.points-a.points;return a.worst-b.worst||a.expectedRemaining-b.expectedRemaining||Number(b.candidate)-Number(a.candidate)||b.entropy-a.entropy||((b.frequency||0)-(a.frequency||0))||b.efficiency-a.efficiency||b.points-a.points;}
+ function rankCompare(a,b,turnsLeft){if(a.searchMetric!=null&&b.searchMetric!=null)return a.searchMetric-b.searchMetric||b.entropy-a.entropy||a.expectedRemaining-b.expectedRemaining||((b.frequency||0)-(a.frequency||0))||((b.diversity||0)-(a.diversity||0));if(turnsLeft>=4)return b.entropy-a.entropy||a.expectedRemaining-b.expectedRemaining||a.worst-b.worst||((b.frequency||0)-(a.frequency||0))||b.efficiency-a.efficiency||b.points-a.points;if(turnsLeft===3)return a.expectedRemaining-b.expectedRemaining||a.worst-b.worst||b.entropy-a.entropy||((b.frequency||0)-(a.frequency||0))||b.efficiency-a.efficiency||b.points-a.points;return a.worst-b.worst||a.expectedRemaining-b.expectedRemaining||Number(b.candidate)-Number(a.candidate)||b.entropy-a.entropy||((b.frequency||0)-(a.frequency||0))||b.efficiency-a.efficiency||b.points-a.points;}
  function advancedStats(g,pool,matrix,offset,usedMask){
   const n=pool.length,buckets=new Uint32Array(243),letters=[...new Set(g)],suffixTotals=[new Map(),new Map(),new Map()],suffixSame=[new Map(),new Map(),new Map()];let worst=0,gray=0,abs=0,isolated=0,groups=0,collisions=0,entropy=0,suffixTotal=0,suffixCollisions=0;
   for(let i=0;i<n;i++){const code=matrix[offset+i],size=++buckets[code];if(size>worst)worst=size;for(let p=0;p<5;p++)if(Math.floor(code/P[p])%3===0)gray++;for(const letter of letters){let positive=false;for(let p=0;p<5;p++)if(g[p]===letter&&Math.floor(code/P[p])%3!==0){positive=true;break;}if(!positive)abs++;}for(let k=2;k<=4;k++){const suffix=pool[i].slice(5-k).join(""),idx=k-2,key=suffix+"|"+code;const t=suffixTotals[idx],q=suffixSame[idx];t.set(suffix,(t.get(suffix)||0)+1);q.set(key,(q.get(key)||0)+1);}}
@@ -170,7 +170,7 @@ function workerMain(){
  }
  self.onmessage=({data:d})=>{
   if(d.type!=="rank")return;
-  const out=[],total=d.pool.length,deadline=performance.now()+d.timeBudgetMs;
+  const out=[],total=d.pool.length,deadline=performance.now()+d.timeBudgetMs,usedMask=d.usedLettersMask||0;
   const matrix=new Uint8Array(d.guesses.length*total),buckets=new Uint32Array(243);
   for(let gi=0;gi<d.guesses.length;gi++){
    const g=d.guesses[gi],offset=gi*total;buckets.fill(0);let worst=0;
@@ -179,7 +179,7 @@ function workerMain(){
    const candidate=d.candidateKeys.has(g.join("")),frequency=frequencyScore(g,d.pool);
    const adaptive=total<=10?{entropyWeight:42,expectedWeight:1.15,worstWeight:0.8}:total<=40?{entropyWeight:70,expectedWeight:0.75,worstWeight:0.45}:d.weights;
    const points=entropy*adaptive.entropyWeight-expected*adaptive.expectedWeight-worst*adaptive.worstWeight+(candidate?d.weights.candidateBonus:0);
-   out.push({chars:Array.from(g),entropy,worst,expectedRemaining:expected,frequency,candidate,efficiency:d.answerKeys.has(g.join(""))?1:0,points,duplicateLetters:new Set(g).size<5,searchDepth:1,expectedTurns:null,worstTurns:null,searchComplete:false,matrixIndex:gi});
+   const diversity=Array.from(new Set(g)).filter(c=>!(usedMask&(1<<c))).length;out.push({chars:Array.from(g),entropy,worst,expectedRemaining:expected,frequency,diversity,candidate,efficiency:d.answerKeys.has(g.join(""))?1:0,points,duplicateLetters:new Set(g).size<5,searchDepth:1,expectedTurns:null,worstTurns:null,searchComplete:false,matrixIndex:gi});
    if(gi%100===0)self.postMessage({type:"progress",id:d.id,part:d.part,done:gi,total:d.guesses.length});
   }
   out.sort((a,b)=>rankCompare(a,b,d.turnsLeft));
@@ -225,7 +225,7 @@ function workerMain(){
    // Keep heuristic Points unchanged; lookahead has its own searchMetric and turn fields.
    out.sort((a,b)=>rankCompare(a,b,d.turnsLeft));
   }
-  const usedMask=d.usedLettersMask||0;for(const item of out.slice(0,10))Object.assign(item,advancedStats(item.chars,d.pool,matrix,item.matrixIndex*total,usedMask));
+  for(const item of out.slice(0,10))Object.assign(item,advancedStats(item.chars,d.pool,matrix,item.matrixIndex*total,usedMask));
   self.postMessage({type:"ranked",id:d.id,part:d.part,results:out.slice(0,10).map(({matrixIndex,...item})=>item),searched:canSearch});
  };
 }function onWorkerMessage({data:m}){
@@ -678,7 +678,7 @@ async function benchmarkSpeed(options={}){
 async function benchmarkOpenings(options={}){
  if(busy)throw Error("Wait for current action to finish.");busy=true;
  const sample=Math.max(10,Math.min(answers.length,Number(options.limit)||150));
- const openings=(options.openings||["salet","crane","trace","slate","raise","arise"]).map(x=>String(x).toLowerCase()).filter((x,i,a)=>byWord.has(x)&&a.indexOf(x)===i);
+ const openings=(options.openings||["salet","crane","trace","slate","raise","arise","stare","soare","roate","tares","rates","tears","later","irate"]).map(x=>String(x).toLowerCase()).filter((x,i,a)=>byWord.has(x)&&a.indexOf(x)===i);
  const results=[];
  try{for(const opening of openings){let total=0,wins=0,dist=Array(7).fill(0),failures=[];for(let i=0;i<sample;i++){const target=answers[Math.floor(i*answers.length/sample)];let pool=answers.slice(),rows=[],solvedAt=0;for(let turn=1;turn<=6;turn++){let guess;if(turn===1)guess=byWord.get(opening);else{const ranked=await rankGuesses(pool,rows);guess=byWord.get(ranked[0]?.word);}if(!guess)break;const code=scoreCode(guess,target);if(code===242){solvedAt=turn;break;}rows.push({word:guess.word,code,pattern:decode(code)});pool=pool.filter(a=>matches(a,rows));if(!pool.length)break;}if(solvedAt){wins++;total+=solvedAt;dist[solvedAt]++;}else{dist[0]++;failures.push(target.word);}}results.push({opening,sample,wins,losses:sample-wins,winRate:wins/sample*100,average:wins?total/wins:null,averageWithLossPenalty:(total+failures.length*7)/sample,lossPenalty:7,distribution,failures});setStatus("Opening benchmark · "+opening+" complete");await sleep(0);}}finally{busy=false;}
  results.sort((a,b)=>(b.winRate-a.winRate)||((a.average??99)-(b.average??99)));console.table(results);return results;
