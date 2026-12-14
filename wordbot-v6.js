@@ -2,8 +2,8 @@
 "use strict";
 if (window.WordBot?.destroy) window.WordBot.destroy();
 
-const VERSION="8.7 beta · adaptive speed + accuracy v2";
-const CFG={opening:"salet",adaptiveStrategyEnabled:true,adaptiveOpeningEnabled:true,strategyMemoryEnabled:true,historicalPriorEnabled:true,rankingMode:"adaptive",candidateOnlyAt:0,lateCandidateOnlyAt:0,lateGameFromRow:4,entropyWeight:100,expectedWeight:0.45,worstWeight:0.25,candidateBonus:0.15,searchDepth:Infinity,searchTimeMs:5000,searchRootTopK:18,exactCandidateLimit:8,beamLookaheadEnabled:true,beamCandidateLimit:40,beamRootTopK:16,beamEntropyRoots:13,beamCoverageRoots:3,beamSearchTimeMs:850,beamBudgetByCandidates:true,feedbackCacheRows:384,workerCount:2,strategy:"balanced",averageWeight:0.7,worstWeighting:0.3,openingBookEnabled:true,typingMode:"verified-raf",framesPerKey:2,waitMs:20000,keyTimeoutMs:1200,keyRetries:3};
+const VERSION="8.7 beta · accuracy recovery v3";
+const CFG={opening:"salet",adaptiveStrategyEnabled:true,adaptiveOpeningEnabled:true,strategyMemoryEnabled:true,historicalPriorEnabled:false,rankingMode:"adaptive",candidateOnlyAt:0,lateCandidateOnlyAt:0,lateGameFromRow:4,entropyWeight:100,expectedWeight:0.45,worstWeight:0.25,candidateBonus:0.15,searchDepth:Infinity,searchTimeMs:5000,searchRootTopK:18,exactCandidateLimit:8,beamLookaheadEnabled:true,beamCandidateLimit:40,beamRootTopK:16,beamEntropyRoots:13,beamCoverageRoots:3,beamSearchTimeMs:850,beamBudgetByCandidates:true,beamDeepCandidateLimit:12,beamDeepRootTopK:12,feedbackCacheRows:384,workerCount:2,strategy:"balanced",averageWeight:0.7,worstWeighting:0.3,openingBookEnabled:true,typingMode:"verified-raf",framesPerKey:2,waitMs:20000,keyTimeoutMs:1200,keyRetries:3};
 const URLS={
  guesses:"https://gist.githubusercontent.com/dracos/dd0668f281e685bad51479e5acaadb93/raw/valid-wordle-words.txt",
  book:"https://raw.githubusercontent.com/oddossososo/wordle-bot/main/wordle-answer-book.json",
@@ -220,11 +220,12 @@ function workerMain(){
   if(canSearch){
    const memo=new Map();let root;
    if(beamSearch){
-    const selected=out.slice(0,Math.min(d.beamEntropyRoots,out.length)),selectedKeys=new Set(selected.map(x=>x.chars.join("")));
+    const rootLimit=total<=d.beamDeepCandidateLimit?d.beamDeepRootTopK:d.beamEntropyRoots;
+    const selected=out.slice(0,Math.min(rootLimit,out.length)),selectedKeys=new Set(selected.map(x=>x.chars.join("")));
     let variableMask=0;
     for(let pos=0;pos<5;pos++){const first=d.pool[0][pos];let varies=false;for(let ai=1;ai<total;ai++)if(d.pool[ai][pos]!==first){varies=true;break;}if(varies)for(let ai=0;ai<total;ai++)variableMask|=1<<d.pool[ai][pos];}
     const coverage=out.filter(x=>!selectedKeys.has(x.chars.join(""))).map(x=>{let mask=0,count=0;for(const c of x.chars){const bit=1<<c;if((variableMask&bit)&&!(mask&bit)){mask|=bit;count++;}}return {item:x,count};}).sort((a,b)=>b.count-a.count||rankCompare(a.item,b.item,d.turnsLeft));
-    for(const entry of coverage){if(selected.length>=Math.min(d.beamRootTopK,d.beamEntropyRoots+d.beamCoverageRoots))break;const key=entry.item.chars.join("");if(!selectedKeys.has(key)){selected.push(entry.item);selectedKeys.add(key);}}
+    for(const entry of coverage){if(selected.length>=Math.min(d.beamRootTopK,rootLimit+d.beamCoverageRoots))break;const key=entry.item.chars.join("");if(!selectedKeys.has(key)){selected.push(entry.item);selectedKeys.add(key);}}
     root=selected;
    }else root=out.slice(0,Math.min(d.searchRootTopK,out.length));
    const fixedPositions=(()=>{let n=0;for(let pos=0;pos<5;pos++){const x=d.pool[0][pos];if(d.pool.every(a=>a[pos]===x))n++;}return n;})();
@@ -234,7 +235,7 @@ function workerMain(){
    for(const item of root){
     if(performance.now()>deadline)break;
     let bestMetrics=null,bestDepth=1;
-    for(let depth=2;depth<=(beamSearch?2:Math.min(Number.isFinite(d.searchDepth)?d.searchDepth:total+1,total+1,64));depth++){
+    for(let depth=2;depth<=(beamSearch?(total<=d.beamDeepCandidateLimit?3:2):Math.min(Number.isFinite(d.searchDepth)?d.searchDepth:total+1,total+1,64));depth++){
      try{
       const parts=partitionsFromMatrix(d.pool,matrix,item.matrixIndex*total);let avg=1,worst=1;const rootWeight=d.priorWeights?.reduce((sum,x)=>sum+x,0)||total;
       for(const group of parts.values()){
@@ -327,7 +328,7 @@ function rankGuesses(pool,rows){
  return new Promise((resolve,reject)=>{
   const timeout=setTimeout(()=>{pending.delete(id);reject(Error("Search exceeded its time limit; no guess was submitted."));},Math.max(CFG.searchTimeMs,beamBudget)+5000);
   pending.set(id,{resolve,reject,timeout,parts,remaining:parts,results:[],turnsLeft:6-rows.length});
-  for(let i=0;i<parts;i++)workers[i].postMessage({type:"rank",id,part:i,guesses:shards[i],pool:pool.map(w=>Array.from(w.chars)),candidateKeys:new Set(pool.map(w=>w.word)),weights:{entropyWeight:CFG.entropyWeight,expectedWeight:CFG.expectedWeight,worstWeight:CFG.worstWeight,candidateBonus:CFG.candidateBonus},usedLettersMask:rows.reduce((mask,r)=>{for(const c of r.word)mask|=1<<(c.charCodeAt(0)-97);return mask;},0),turnsLeft:6-rows.length,answerKeys:answerSet,legalGuesses:options.map(w=>Array.from(w.chars)),hardMode,priorWeights:pool.map(w=>CFG.historicalPriorEnabled?(w.prior||1)/(pool.reduce((sum,a)=>sum+(a.prior||1),0)||pool.length):1/pool.length),priorByWord:Object.fromEntries(pool.map(w=>[w.word,CFG.historicalPriorEnabled?(w.prior||1)/(pool.reduce((sum,a)=>sum+(a.prior||1),0)||pool.length):1/pool.length])),searchDepth:CFG.searchDepth,timeBudgetMs:beamTier?beamBudget:CFG.searchTimeMs,searchRootTopK:CFG.searchRootTopK,exactCandidateLimit:CFG.exactCandidateLimit,beamLookaheadEnabled:CFG.beamLookaheadEnabled,beamCandidateLimit:CFG.beamCandidateLimit,beamRootTopK:CFG.beamRootTopK,beamEntropyRoots:CFG.beamEntropyRoots,strategy:CFG.strategy,averageWeight:CFG.averageWeight,worstWeighting:CFG.worstWeighting});
+  for(let i=0;i<parts;i++)workers[i].postMessage({type:"rank",id,part:i,guesses:shards[i],pool:pool.map(w=>Array.from(w.chars)),candidateKeys:new Set(pool.map(w=>w.word)),weights:{entropyWeight:CFG.entropyWeight,expectedWeight:CFG.expectedWeight,worstWeight:CFG.worstWeight,candidateBonus:CFG.candidateBonus},usedLettersMask:rows.reduce((mask,r)=>{for(const c of r.word)mask|=1<<(c.charCodeAt(0)-97);return mask;},0),turnsLeft:6-rows.length,answerKeys:answerSet,legalGuesses:options.map(w=>Array.from(w.chars)),hardMode,priorWeights:pool.map(w=>CFG.historicalPriorEnabled?(w.prior||1)/(pool.reduce((sum,a)=>sum+(a.prior||1),0)||pool.length):1/pool.length),priorByWord:Object.fromEntries(pool.map(w=>[w.word,CFG.historicalPriorEnabled?(w.prior||1)/(pool.reduce((sum,a)=>sum+(a.prior||1),0)||pool.length):1/pool.length])),searchDepth:CFG.searchDepth,timeBudgetMs:beamTier?beamBudget:CFG.searchTimeMs,searchRootTopK:CFG.searchRootTopK,exactCandidateLimit:CFG.exactCandidateLimit,beamLookaheadEnabled:CFG.beamLookaheadEnabled,beamCandidateLimit:CFG.beamCandidateLimit,beamRootTopK:CFG.beamRootTopK,beamEntropyRoots:CFG.beamEntropyRoots,beamMaxDepth:pool.length<=CFG.beamDeepCandidateLimit?3:2,beamDeepCandidateLimit:CFG.beamDeepCandidateLimit,beamDeepRootTopK:CFG.beamDeepRootTopK,strategy:CFG.strategy,averageWeight:CFG.averageWeight,worstWeighting:CFG.worstWeighting});
  });
 }
 function strategyCoach(){
@@ -611,9 +612,9 @@ async function autoSolve(){
 async function benchmark(options={}){
  if(busy)throw Error("Wait for current action to finish.");busy=true;
  const limit=Math.max(1,Math.min(answers.length,Number(options.limit)||Math.min(answers.length,100)));
- const originalDepth=CFG.searchDepth,originalBeam=CFG.beamLookaheadEnabled,started=performance.now();
- async function runPass(label,beamEnabled){
-  CFG.searchDepth=originalDepth;CFG.beamLookaheadEnabled=beamEnabled;
+ const originalDepth=CFG.searchDepth,originalBeam=CFG.beamLookaheadEnabled,originalPrior=CFG.historicalPriorEnabled,started=performance.now();
+ async function runPass(label,beamEnabled,priorEnabled){
+  CFG.searchDepth=originalDepth;CFG.beamLookaheadEnabled=beamEnabled;CFG.historicalPriorEnabled=priorEnabled;
   const distribution=Array(7).fill(0),failures=[];let total=0,solved=0,rankCount=0,searchMs=0;
   for(let i=0;i<limit;i++){
    const target=answers[Math.floor(i*answers.length/limit)];let rows=[],pool=answers.slice(),solvedAt=0;
@@ -635,19 +636,19 @@ async function benchmark(options={}){
   return {label,beamEnabled,answerCount:limit,distribution,average:solved?total/solved:0,totalGuessesSolved:total,averageWithLossPenalty:(total+failures.length*7)/limit,lossPenalty:7,winRate:solved/limit*100,solved,sixPlusLosses:distribution[0],rankCount,searchMsPerTurn:rankCount?searchMs/rankCount:0,searchMs,failures};
  }
  try{
-  const baseline=await runPass("8.6 baseline (beam OFF)",false);
-  const upgraded=await runPass("8.6 beam tier (beam ON)",true);
-  const result={version:VERSION,historicalPriorEnabled:CFG.historicalPriorEnabled,priorGroups:answerBook.groupShares,mode:"paired baseline-vs-9-to-40-beam",datasetCount:answers.length,sampleCount:limit,elapsedMs:Math.round(performance.now()-started),baseline,upgraded,deltaAverage:upgraded.average-baseline.average,deltaSixPlusLosses:upgraded.sixPlusLosses-baseline.sixPlusLosses,deltaSearchMsPerTurn:upgraded.searchMsPerTurn-baseline.searchMsPerTurn,completedAt:new Date().toISOString()};
+  const baseline=await runPass("No prior · beam OFF",false,false);
+  const upgraded=await runPass("No prior · beam ON",true,false);
+  const priorBaseline=await runPass("Historical prior · beam OFF",false,true);
+  const priorBeam=await runPass("Historical prior · beam ON",true,true);
+  const variants=[baseline,upgraded,priorBaseline,priorBeam].sort((a,b)=>(b.winRate-a.winRate)||(a.averageWithLossPenalty-b.averageWithLossPenalty)||(a.searchMsPerTurn-b.searchMsPerTurn));
+  const result={version:VERSION,mode:"four-way paired strategy comparison",datasetCount:answers.length,sampleCount:limit,elapsedMs:Math.round(performance.now()-started),baseline,upgraded,priorBaseline,priorBeam,variants:variants.map(x=>({label:x.label,average:x.average,winRate:x.winRate,distribution:x.distribution,searchMsPerTurn:x.searchMsPerTurn})),deltaAverage:upgraded.average-baseline.average,deltaSixPlusLosses:upgraded.sixPlusLosses-baseline.sixPlusLosses,deltaSearchMsPerTurn:upgraded.searchMsPerTurn-baseline.searchMsPerTurn,completedAt:new Date().toISOString()};
   try{localStorage.setItem("wordbot-diamond-full-accuracy-v1",JSON.stringify(result));result.saved=true;}catch(e){result.saved=false;result.storageError=e.message;}
   renderBenchmark(result);
-  console.table([
-   {version:"8.6 baseline",average:baseline.average,sixPlusLosses:baseline.sixPlusLosses,msPerTurn:baseline.searchMsPerTurn,winRate:baseline.winRate},
-   {version:"8.6 + beam",average:upgraded.average,sixPlusLosses:upgraded.sixPlusLosses,msPerTurn:upgraded.searchMsPerTurn,winRate:upgraded.winRate}
-  ]);
-  console.log("WordBot 8.6 baseline vs beam-tier benchmark",result);
-  setStatus("Beam comparison complete · "+upgraded.winRate.toFixed(2)+"% solved · "+upgraded.average.toFixed(3)+" guesses average");
+  console.table(variants.map(x=>({strategy:x.label,average:x.average,losses:x.sixPlusLosses,msPerTurn:x.searchMsPerTurn,winRate:x.winRate})));
+   console.log("WordBot four-way strategy benchmark",result);
+   setStatus("Beam comparison complete · "+upgraded.winRate.toFixed(2)+"% solved · "+upgraded.average.toFixed(3)+" guesses average");
   return result;
- }finally{CFG.searchDepth=originalDepth;CFG.beamLookaheadEnabled=originalBeam;busy=false;}
+ }finally{CFG.searchDepth=originalDepth;CFG.beamLookaheadEnabled=originalBeam;CFG.historicalPriorEnabled=originalPrior;busy=false;}
 }
 
 async function benchmarkSpeed(options={}){
