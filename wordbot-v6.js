@@ -176,18 +176,18 @@ function workerMain(){
  function frequencyScore(g,pool){const overall=new Uint16Array(26),positions=Array.from({length:5},()=>new Uint16Array(26));for(const a of pool){const seen=new Set();for(let i=0;i<5;i++){const c=a[i];positions[i][c]++;if(!seen.has(c)){overall[c]++;seen.add(c);}}}let score=0,used=new Set();for(let i=0;i<5;i++){const c=g[i];if(!used.has(c)){score+=overall[c]/pool.length;used.add(c);}score+=positions[i][c]/pool.length;}return pool.length?score/10:0;}
  function partitions(pool,guess){const map=new Map();for(const a of pool){const code=score(guess,a);let group=map.get(code);if(!group)map.set(code,group=[]);group.push(a);}return map;}
  function partitionsFromMatrix(pool,matrix,offset){const map=new Map();for(let i=0;i<pool.length;i++){const code=matrix[offset+i];let group=map.get(code);if(!group)map.set(code,group=[]);group.push(pool[i]);}return map;}
- function solve(pool,depth,deadline,memo,mode,avgWeight,worstWeighting,legalGuesses){
+ function solve(pool,depth,deadline,memo,mode,avgWeight,worstWeighting,legalGuesses,priorByWord){
   if(pool.length<=1)return {avg:0,worst:0,choice:pool[0]||null};
   if(depth<=0)return {avg:1,worst:1,choice:null};
   if(performance.now()>deadline)throw Error("budget");
   const key=depth+":"+pool.map(w=>w.join("")).sort().join("");
-  const weightOf=w=>d.priorByWord?.[w.join("")]||1,totalWeight=pool.reduce((sum,w)=>sum+weightOf(w),0);
+  const weightOf=w=>priorByWord?.[w.join("")]||1,totalWeight=pool.reduce((sum,w)=>sum+weightOf(w),0);
   if(memo.has(key))return memo.get(key);
   let best=null,bestMetric=Infinity;
   for(const guess of legalGuesses){
    if(performance.now()>deadline)throw Error("budget");
    const parts=partitions(pool,guess);let avg=1,worst=1;
-   for(const group of parts.values()){if(group.length<=1)continue;const child=solve(group,depth-1,deadline,memo,mode,avgWeight,worstWeighting,legalGuesses);const groupWeight=group.reduce((sum,w)=>sum+weightOf(w),0);avg+=(groupWeight/totalWeight)*child.avg;worst=Math.max(worst,1+child.worst);}
+   for(const group of parts.values()){if(group.length<=1)continue;const child=solve(group,depth-1,deadline,memo,mode,avgWeight,worstWeighting,legalGuesses,priorByWord);const groupWeight=group.reduce((sum,w)=>sum+weightOf(w),0);avg+=(groupWeight/totalWeight)*child.avg;worst=Math.max(worst,1+child.worst);}
    const metric=mode==="average"?avg:mode==="worst"?worst:(avgWeight*avg+worstWeighting*worst);
    if(metric<bestMetric){bestMetric=metric;best={avg,worst,choice:guess};}
    if(bestMetric===1)break;
@@ -237,7 +237,7 @@ function workerMain(){
       const parts=partitionsFromMatrix(d.pool,matrix,item.matrixIndex*total);let avg=1,worst=1;const rootWeight=d.priorWeights?.reduce((sum,x)=>sum+x,0)||total;
       for(const group of parts.values()){
        if(group.length<=1)continue;
-       const child=solve(group,depth-1,deadline,memo,d.strategy,searchAverageWeight,searchWorstWeighting,childSearchGuesses);
+       const child=solve(group,depth-1,deadline,memo,d.strategy,searchAverageWeight,searchWorstWeighting,childSearchGuesses,d.priorByWord);
        const groupWeight=group.reduce((sum,w)=>sum+(d.priorByWord?.[w.join("")]||1),0);avg+=(groupWeight/rootWeight)*child.avg;worst=Math.max(worst,1+child.worst);
       }
       bestMetrics={avg,worst};bestDepth=depth;
